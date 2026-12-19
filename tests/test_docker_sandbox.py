@@ -103,3 +103,26 @@ def test_a_base_symlink_pointing_outside_survives_the_round_trip(docker_client, 
     child = snap.commit(tmp_path / "out", [base], "child", keep=refused)
     assert sorted(refused) == ["new_abs", "tz"]
     assert snap.changed_paths(base, child) == ["pkg/m.py"]   # tz kept, new_abs never stored
+
+
+def test_a_docker_conflict_while_removing_a_sandbox_is_retried(monkeypatch):
+    from types import SimpleNamespace
+    from docker.errors import APIError
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda s: real_sleep(0))
+
+    def sandbox(*statuses):
+        left = list(statuses)
+
+        def remove(force):
+            if left:
+                raise APIError("no", response=SimpleNamespace(status_code=left.pop(0)))
+        box = DockerSandbox(IMAGE, client=object())
+        box.container = SimpleNamespace(remove=remove)
+        return box, left
+    box, left = sandbox(409, 409)
+    asyncio.run(box.destroy())
+    assert left == [] and box.container is None
+    for statuses in ((500,), (409,) * 6):                   # a real error, or a conflict that never clears
+        with pytest.raises(APIError):
+            asyncio.run(sandbox(*statuses)[0].destroy())

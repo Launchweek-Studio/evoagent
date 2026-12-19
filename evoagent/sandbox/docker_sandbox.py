@@ -284,10 +284,16 @@ class DockerSandbox:
 
     async def destroy(self) -> None:
         if self.container is not None:
-            try:
-                await asyncio.to_thread(self.container.remove, force=True)
-            except NotFound:
-                pass
+            for wait in (0.25, 0.5, 1, 2, 4, None):
+                try:
+                    await asyncio.to_thread(self.container.remove, force=True)
+                    break
+                except NotFound:
+                    break
+                except APIError as exc:  # 409: Docker is still stopping or removing it. Raising loses the attempt's work.
+                    if exc.status_code != 409 or wait is None:
+                        raise
+                await asyncio.sleep(wait)
             self.container = None
 
     async def exec(self, cmd: str | list[str], timeout: float, *, user: str | None = None,
