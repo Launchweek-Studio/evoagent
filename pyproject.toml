@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "evoagent"
+version = "0.1.0"
+description = "Agent search runtime built from AIRA2"
+requires-python = ">=3.11"
+dependencies = [
+  "anthropic>=1.0",
+  "docker>=7.1",
+  "pydantic>=2.6",
+  "pyyaml>=6.0",
+  "typer>=0.12",
+]
+
+[project.scripts]
+evoagent = "evoagent.cli:app"
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["evoagent*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

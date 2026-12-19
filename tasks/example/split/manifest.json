@@ -1,0 +1,47 @@
+{
+  "counts": {
+    "holdout": 2,
+    "regression": 3,
+    "search": 2
+  },
+  "files": {
+    "holdout": [
+      "test_top_words_returns_all_when_n_exceeds_vocabulary.py",
+      "test_top_words_merges_punctuated_forms.py"
+    ],
+    "search": [
+      "test_words_strip_punctuation.py",
+      "test_words_numbers.py"
+    ],
+    "visible": [
+      "test_words_lowercase.py",
+      "test_words_keep_inner_apostrophes.py",
+      "test_word_count_ignores_punctuation_only_tokens.py",
+      "test_words_unicode_letters.py",
+      "test_top_words_breaks_ties_alphabetically.py",
+      "test_word_count_empty_text.py"
+    ]
+  },
+  "ids": {
+    "holdout": [
+      "holdout/test_top_words_merges_punctuated_forms.py::test_top_words_merges_punctuated_forms",
+      "holdout/test_top_words_returns_all_when_n_exceeds_vocabulary.py::test_top_words_returns_all_when_n_exceeds_vocabulary"
+    ],
+    "regression": [
+      "tests/test_regression.py::test_top_words_plain",
+      "tests/test_regression.py::test_word_count_plain",
+      "tests/test_regression.py::test_words_lowercases"
+    ],
+    "search": [
+      "search/test_words_numbers.py::test_words_numbers",
+      "search/test_words_strip_punctuation.py::test_words_strip_punctuation"
+    ]
+  },
+  "quarantined": [],
+  "ratios": [
+    0.6,
+    0.2,
+    0.2
+  ],
+  "seed": "example-v1"
+}

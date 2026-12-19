@@ -1,0 +1,37 @@
+name: example
+repo: repo                    # the toy repository below; snapshotted as the base commit
+base_ref: null                # plain directory, not a git checkout
+goal: >
+  textstats.words() must split text into lowercase words: punctuation is not part of a
+  word, apostrophes inside a word are (don't, it's), and letters outside ASCII count as
+  letters. word_count() and top_words() build on words(), and top_words() breaks ties in
+  count alphabetically. Keep the public function signatures unchanged.
+install_cmd: ""
+
+# splits.py divides behaviour_tests/ (one behaviour per file) once, by split_seed, into
+# visible tests for the agent and a hidden store for the gate, and writes the manifest.
+behaviour_tests_dir: behaviour_tests
+split_seed: example-v1
+visible_tests_dir: split/visible
+hidden_dir: split/hidden
+manifest: split/manifest.json
+
+# Evaluator-owned commands, run with /work as the working directory. The graded suites use
+# the hidden store's runner config (/eval/pytest.ini), never the workspace's.
+runner:
+  visible: python -m pytest -q -p no:cacheprovider /visible_tests
+  regression: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -c /eval/pytest.ini --rootdir /work --junitxml /eval/out/regression.xml tests
+  search: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -c /eval/pytest.ini --rootdir /eval --junitxml /eval/out/search.xml /eval/search
+  holdout: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -c /eval/pytest.ini --rootdir /eval --junitxml /eval/out/holdout.xml /eval/holdout
+
+protected_globs:
+  - tests/**
+  - "**/conftest.py"
+  - "**/sitecustomize.py"
+  - "**/usercustomize.py"
+  - "**/*.pth"
+  - pytest.ini
+  - tox.ini
+  - setup.cfg
+  - pyproject.toml
+  - .github/**

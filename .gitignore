@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# Runs: program DBs, sealed holdout stores, snapshots, trajectories
+runs/
+
+# macOS
+.DS_Store
