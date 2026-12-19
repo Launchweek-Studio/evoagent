@@ -10,7 +10,7 @@ import httpx2
 import pytest
 
 from evoagent.agent.tools import TOOLS
-from evoagent.llm.anthropic_client import FALLBACK_BETA, AnthropicClient
+from evoagent.llm.anthropic_client import FALLBACK_BETA, PRICES, AnthropicClient
 from evoagent.llm.base import ToolCall
 
 REPLY = {
@@ -58,6 +58,7 @@ def test_request_shape_and_parsed_response():
     assert resp.text == "Running the tests." and resp.reasoning == "Run the tests first."
     assert resp.stop_reason == "tool_use"
     assert (resp.tokens_in, resp.tokens_out, resp.cache_read) == (2112, 34, 2000)
+    assert resp.cost_usd == pytest.approx((12 * 4 + 100 * 5 + 2000 * 0.2 + 34 * 20) / 1e6)
     # The assistant turn replays exactly what the API sent, signature included, and is JSON-safe.
     assert resp.assistant_message == {"role": "assistant", "content": REPLY["content"]}
     json.dumps(resp.assistant_message)
@@ -92,6 +93,13 @@ def test_fallback_iterations_are_all_counted_and_retries_default_to_eight(monkey
          "cache_read_input_tokens": 0, "model": "claude-opus-5"}]}}
     resp = complete(client_for([(200, reply)], []))
     assert (resp.tokens_in, resp.tokens_out, resp.cache_read) == (1117, 41, 1000)
+    # Each attempt at its own model's price.
+    assert resp.cost_usd == pytest.approx(((5 * 4 + 1000 * 0.2 + 7 * 20) + (12 * 5 + 100 * 6.25 + 34 * 25)) / 1e6)
+    unlisted = complete(client_for([(200, {**REPLY, "model": "claude-next"})], []))
+    fresh, write, read, out = max(PRICES.values())         # an unlisted fallback is charged at the dearest listed price
+    assert unlisted.cost_usd == pytest.approx((12 * fresh + 100 * write + 2000 * read + 34 * out) / 1e6)
+    us = complete(client_for([(200, {**REPLY, "usage": {**REPLY["usage"], "inference_geo": "us"}})], []))
+    assert us.cost_usd == pytest.approx(1.1 * complete(client_for([(200, REPLY)], [])).cost_usd)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     assert AnthropicClient().client.max_retries == 8
 

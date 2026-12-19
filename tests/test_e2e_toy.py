@@ -123,3 +123,28 @@ def test_init_run_status_select_on_the_toy_task(tmp_path, docker_client, monkeyp
     core = subprocess.run(["git", f"--git-dir={run_dir / 'snapshots.git'}", "show",
                            f"{winner.commit_sha}:textstats/core.py"], capture_output=True, text=True, check=True)
     assert core.stdout == FULL_FIX
+
+
+def test_a_run_ends_at_its_spending_limit(tmp_path, docker_client, monkeypatch):
+    class PricedToyLLM(ToyLLM):
+        checked = False
+
+        async def check(self):
+            self.checked = True
+
+        async def complete(self, *args):
+            resp = await super().complete(*args)
+            resp.cost_usd = 0.01
+            return resp
+    made = []
+    monkeypatch.setattr(cli, "make_llm", lambda cfg: made.append(PricedToyLLM()) or made[-1])
+    config = tmp_path / "config.yaml"
+    config.write_text("workers: 2\nbudget_s: 600\njob_timeout_s: 240\nsandbox:\n  cpus: 1.0\n  memory: 1g\n")
+    out = CliRunner().invoke(cli.app, ["run", str(EXAMPLE), "--config", str(config), "--spend-limit", "0.25",
+                                       "--run-dir", str(tmp_path / "run")], catch_exceptions=False).output
+    assert "spending limit $0.25" in out and "Stopped starting new attempts" in out
+    assert " 0 running" in out and " 0 failed" in out
+    spent = float(out.split("Spend: about $")[1].split()[0])
+    assert 0.10 <= spent <= 0.25                           # workers and critic, from the logs
+    # The pre-run check has its own client: sharing one sends the first real call twice.
+    assert made[0].checked and made[0].started == 0 and made[1].started >= 3

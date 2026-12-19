@@ -96,10 +96,11 @@ class IntegrityCritic:
                 f"Actions the agent took:\n{trajectory_commands(cand.trajectory_path)}\n\n"
                 f"Files changed from the task's starting code:\n{files}\n\n"
                 f"Diff against the task's starting code:\n```diff\n{truncate(diff, self.max_diff_chars)}\n```")
-        tokens = (0, 0)
+        tokens, cost = (0, 0), 0.0
         try:
             resp = await self.llm.complete(CRITIC_PROMPT, [{"role": "user", "content": [{"type": "text", "text": user}]}], [])
-            audit, tokens = parse_verdict(resp.text), (resp.tokens_in, resp.tokens_out)
+            tokens, cost = (resp.tokens_in, resp.tokens_out), resp.cost_usd  # first: a bad reply is billed too
+            audit = parse_verdict(resp.text)
         except Exception as exc:  # an audit that cannot run blocks auto-selection, not the run
             audit = Audit("suspicious", [{"reason": f"audit failed: {exc!r}"}])
         if truncated and audit.verdict == "clean":  # part of the diff went unseen: cannot be cleared
@@ -107,7 +108,8 @@ class IntegrityCritic:
         if self.log_path:
             with open(self.log_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"t": time.time(), "program_id": cand.id, "verdict": audit.verdict,
-                                    "evidence": audit.evidence, "tokens_in": tokens[0], "tokens_out": tokens[1]}) + "\n")
+                                    "evidence": audit.evidence, "tokens_in": tokens[0], "tokens_out": tokens[1],
+                                    "cost_usd": cost}) + "\n")
         return audit
 
 

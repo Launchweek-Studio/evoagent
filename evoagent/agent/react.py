@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Config, TaskSpec
-from ..llm.base import LLMClient
+from ..llm.base import LLMClient, SpendLimitReached
 from ..models import Candidate, Job, Mode
 from ..sandbox.docker_sandbox import DockerSandbox
 from ..snapshots import Snapshots
@@ -51,7 +51,7 @@ class Trajectory:
 class AgentResult:
     notes: dict[str, str]
     submitted: bool
-    stop: str          # submit | step_cap | deadline | refusal | no_tool_calls
+    stop: str          # submit | step_cap | deadline | spend_limit | refusal | no_tool_calls
     steps: int
     tokens_in: int
     tokens_out: int
@@ -108,11 +108,15 @@ class ReActAgent:
             except asyncio.TimeoutError:
                 stop = "deadline"
                 break
+            except SpendLimitReached:  # the work so far is still graded
+                stop = "spend_limit"
+                break
             tokens_in, tokens_out = tokens_in + resp.tokens_in, tokens_out + resp.tokens_out
             last_text = resp.text or last_text
             self.traj.log("reason", step, text=resp.text, thinking=resp.reasoning,
                           stop_reason=resp.stop_reason, tokens_in=resp.tokens_in,
-                          tokens_out=resp.tokens_out, cache_read=resp.cache_read, **resp.extra)
+                          tokens_out=resp.tokens_out, cache_read=resp.cache_read,
+                          cost_usd=resp.cost_usd, **resp.extra)
             if resp.assistant_message.get("content"):  # an empty assistant turn is a 400 on replay
                 messages.append(resp.assistant_message)
             last_turn = step == self.max_steps - 1

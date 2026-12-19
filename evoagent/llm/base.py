@@ -25,8 +25,13 @@ class LLMResponse:
     tokens_in: int = 0                # all input tokens, cached or not
     tokens_out: int = 0
     cache_read: int = 0
+    cost_usd: float = 0.0             # at list prices
     reasoning: str = ""               # thinking summary, for the trajectory log
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+class SpendLimitReached(Exception):
+    """Raised instead of making a call once the run's spending limit is used up."""
 
 
 class LLMClient(Protocol):

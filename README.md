@@ -91,8 +91,8 @@ The workers and the critic call Claude (`claude-opus-5-5` by default). Credentia
 | Command | What it does |
 | --- | --- |
 | `evoagent init-task <task_dir>` | Splits `behaviour_tests/` by `split_seed` and writes `split/visible`, `split/hidden` and `split/manifest.json`. Runs the regression suite 3 times on the base to quarantine flaky tests. Refuses a regression suite that fails on the base. |
-| `evoagent run <task_dir> [--workers N] [--budget S] [--run-dir D] [--config C]` | Checks the sandbox image and model access, then runs the search until the budget ends. Writes everything to a run directory (default `runs/<task>-<time>`): `programs.db`, `sealed.db`, `snapshots.git` (one commit per candidate), `trajectories/*.jsonl`, `audits.jsonl`. |
-| `evoagent status <run_dir>` | Shows running jobs, the population table (best first, with critic verdicts), the plateau flag and current policy, rejections by reason, and token spend. It never opens `sealed.db`. |
+| `evoagent run <task_dir> [--workers N] [--budget S] [--spend-limit USD] [--run-dir D] [--config C]` | Checks the sandbox image and model access, then runs the search until the time budget or the spending limit is used up. Writes everything to a run directory (default `runs/<task>-<time>`): `programs.db`, `sealed.db`, `snapshots.git` (one commit per candidate), `trajectories/*.jsonl`, `audits.jsonl`. |
+| `evoagent status <run_dir>` | Shows running jobs, the population table (best first, with critic verdicts), the plateau flag and current policy, rejections by reason, tokens, and dollars spent against the limit. It never opens `sealed.db`. |
 | `evoagent select <run_dir> [--approve ID] [--finalists K]` | Picks the winner and writes `report.md`: finalists with search and holdout scores, plus the winning commit. `--approve` signs off a finalist the critic called suspicious. |
 
 Example on the bundled toy task, a text-statistics library with real bugs:
@@ -119,6 +119,23 @@ To inspect a candidate, check its commit out of the run's snapshot repo:
 git --git-dir runs/example-20261130-101500/snapshots.git show <commit>
 ```
 
+## Spending limit
+
+Each run has a spending limit: `spend_limit_usd` in the config, or `--spend-limit`. The default
+is $10; `spend_limit_usd: null` turns it off. It covers the workers and the critic, priced from
+the token counts Claude reports and the list prices in `evoagent/llm/anthropic_client.py`.
+
+- **Close to the limit,** no new attempt starts once another round of them, at the average cost
+  so far, would probably pass it. The running ones finish.
+- **At the limit,** a running attempt stops before its next call to Claude and is graded as it
+  stands.
+
+It is not exact. Each worker can go over by about one call and one audit, which matters most when
+the limit is small and the workers are many. Calls that are cut off at an attempt's deadline, or
+retried after a timeout, may be billed but report no usage, so they are not counted. Some refused
+calls are counted although Anthropic does not charge for them. The prepaid balance on your
+Anthropic account is the hard cap: keep it small and auto-reload off.
+
 ## Writing a task
 
 A task is a directory holding a `task.yaml` (see `tasks/example/task.yaml`):
@@ -133,7 +150,7 @@ A task is a directory holding a `task.yaml` (see `tasks/example/task.yaml`):
   `-c /eval/pytest.ini` and write JUnit to `/eval/out/<suite>.xml`.
 - `protected_globs`: gitignore-style paths restored from the base before grading.
 
-Settings live in `config.example.yaml`: workers, budget, timeouts, selection temperature,
+Settings live in `config.example.yaml`: workers, time budget, spending limit, timeouts, selection temperature,
 crossover rate, plateau window, stuck thresholds, split ratios, model, effort, and sandbox
 limits.
 

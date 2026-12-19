@@ -24,7 +24,8 @@ from .db import ProgramDB
 from .evaluation.critic import AuditedGate, IntegrityCritic
 from .evaluation.gate import DockerGateSandboxes, EvaluationGate
 from .evaluation.splits import Manifest, prepare_task
-from .llm.anthropic_client import AnthropicClient
+from .llm.anthropic_client import PRICES, AnthropicClient
+from .llm.base import SpendLimitReached
 from .scheduler import Orchestrator
 from .sealed import SealedStore
 from .sandbox.docker_sandbox import docker_client, remove_registry
@@ -102,8 +103,42 @@ class FailureBackoff:
         return cand
 
 
+class SpendLimit:
+    """Wraps the LLM client the workers and the critic share, and adds up what every reply cost.
+    New attempts stop once another round of them would probably pass the limit, so the running
+    ones can finish. At the limit itself, a running attempt stops before its next call and is
+    graded as it stands. Only the critic may go over: an unaudited winner cannot be trusted."""
+
+    def __init__(self, llm, limit_usd: float, workers: int):
+        self.llm, self.limit_usd, self.workers = llm, limit_usd, workers
+        self.spent, self.attempts, self.orch = 0.0, 0, None
+        self.reached = self.cut = False
+
+    async def complete(self, system, messages, tools):
+        if tools and self.spent >= self.limit_usd:  # a worker; the critic sends no tools
+            self.cut = True
+            raise SpendLimitReached
+        resp = await self.llm.complete(system, messages, tools)
+        self.attempts += bool(tools) and len(messages) == 1  # an attempt's first reply; a failed call is not one
+        self.spent += resp.cost_usd
+        if self.spent + self.workers * self.spent / max(self.attempts, 1) > self.limit_usd:
+            self.reached |= time.monotonic() < self.orch.deadline  # or the time budget ended it first
+            self.orch.deadline = 0.0  # the dispatcher starts no more jobs
+        return resp
+
+    def notice(self) -> str:
+        if self.cut:
+            return (f"Reached the ${self.limit_usd:.2f} spending limit: attempts still running were stopped early "
+                    "and graded as they stood.")
+        return (f"Stopped starting new attempts: more would probably pass the ${self.limit_usd:.2f} spending limit."
+                if self.reached else "")
+
+
 def _preflight(cfg: Config, llm) -> None:
     """Fail before the run starts, not one job at a time, if Docker, the image or the API is missing."""
+    if cfg.spend_limit_usd and cfg.llm.model not in PRICES:
+        raise typer.BadParameter(f"no price is listed for {cfg.llm.model}, so spend_limit_usd cannot work: add it to "
+                                 "PRICES in evoagent/llm/anthropic_client.py, or set spend_limit_usd: null")
     try:
         docker_client().images.get(cfg.sandbox.image)
     except Exception as exc:
@@ -145,9 +180,10 @@ def run(task: Path = typer.Argument(..., help="task directory or task.yaml"), co
         run_dir: Optional[Path] = typer.Option(None, "--run-dir", help="default: <run_dir>/<task>-<time>"),
         workers: Optional[int] = typer.Option(None, "--workers", help="override config workers"),
         budget: Optional[float] = typer.Option(None, "--budget", help="override config budget_s (seconds)"),
+        spend_limit: Optional[float] = typer.Option(None, "--spend-limit", help="override config spend_limit_usd (dollars)"),
         seed: int = typer.Option(0, "--seed")):
-    """Run the search: N workers, the gate, the critic and the plateau policy, until the budget ends."""
-    cfg = _config(config, workers=workers, budget_s=budget)
+    """Run the search: N workers, the gate, the critic and the plateau policy, until the time budget or the spending limit is used up."""
+    cfg = _config(config, workers=workers, budget_s=budget, spend_limit_usd=spend_limit)
     task_path = _task_path(task)
     spec = _load_task(task)
     if not (spec.manifest and spec.manifest.is_file()):
@@ -157,8 +193,12 @@ def run(task: Path = typer.Argument(..., help="task directory or task.yaml"), co
         raise typer.BadParameter(f"{run_dir} already holds a run")
     if run_dir.resolve().is_relative_to(spec.repo):
         raise typer.BadParameter(f"run dir {run_dir} is inside the task repo")
+    # Its own client: the run uses another event loop, where a connection opened here would be
+    # dead and the first call sent (and billed) twice.
+    _preflight(cfg, make_llm(cfg.llm))
     llm = make_llm(cfg.llm)
-    _preflight(cfg, llm)
+    if cfg.spend_limit_usd:
+        llm = SpendLimit(llm, cfg.spend_limit_usd, cfg.workers)
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "run.json").write_text(json.dumps(
         {"task": str(task_path.resolve()), "task_name": spec.name, "started_at": time.time(),
@@ -176,7 +216,10 @@ def run(task: Path = typer.Argument(..., help="task directory or task.yaml"), co
     orch.stagnation = StagnationMonitor(  # the plateau policy, with this run's settings
         window=cfg.plateau.window_per_worker * cfg.workers, min_gain=cfg.plateau.min_gain,
         base=Policy(cfg.temperature, cfg.p_crossover, 0.0), hot=HOT)
-    typer.echo(f"Run {run_dir}: {cfg.workers} workers, budget {cfg.budget_s:.0f}s, model {cfg.llm.model}")
+    if cfg.spend_limit_usd:
+        llm.orch = orch
+    typer.echo(f"Run {run_dir}: {cfg.workers} workers, budget {cfg.budget_s:.0f}s, "
+               f"spending limit {_limit(cfg)}, model {cfg.llm.model}")
     try:
         with _registry_proxy_cleanup():
             asyncio.run(orch.run())
@@ -184,8 +227,14 @@ def run(task: Path = typer.Argument(..., help="task directory or task.yaml"), co
         with db.conn:
             db.conn.execute("UPDATE jobs SET state = 'failed', finished_at = ?, error = 'interrupted' "
                             "WHERE state = 'running'", (time.time(),))
+    if cfg.spend_limit_usd and llm.notice():
+        typer.echo(llm.notice())
     typer.echo(status_text(run_dir))
     typer.echo(f"\nNext: evoagent select {run_dir}")
+
+
+def _limit(cfg: Config) -> str:
+    return f"${cfg.spend_limit_usd:.2f}" if cfg.spend_limit_usd else "none"
 
 
 def _category(status: str, reason: Optional[str]) -> str:
@@ -234,16 +283,21 @@ def status_text(run_dir: Path, top: int = 10) -> str:
 
     # From the trajectories, so jobs that failed after spending tokens count too.
     tin = tout = 0
+    costs = []
     for traj in sorted((run_dir / "trajectories").glob("*.jsonl")):
         for line in traj.read_text().splitlines():
             if '"kind": "reason"' in line:
                 row = json.loads(line)
                 tin, tout = tin + (row.get("tokens_in") or 0), tout + (row.get("tokens_out") or 0)
+                costs.append(row.get("cost_usd"))
     audits = run_dir / "audits.jsonl"
     rows = [json.loads(line) for line in audits.read_text().splitlines()] if audits.is_file() else []
     out.append(f"Tokens: workers {tin} in / {tout} out; critic {sum(r['tokens_in'] for r in rows)} in / "
                f"{sum(r['tokens_out'] for r in rows)} out over {len(rows)} audits"
                + (f"; {(tin + tout) / len(scored):.0f} worker tokens per scored program" if scored else ""))
+    costs += [r.get("cost_usd") for r in rows]
+    if None not in costs and cfg.llm.model in PRICES:  # runs made before costs were recorded have none
+        out.append(f"Spend: about ${sum(costs):.2f} at list prices; limit {_limit(cfg)}")
     return "\n".join(out)
 
 

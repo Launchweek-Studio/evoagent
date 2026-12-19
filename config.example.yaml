@@ -1,6 +1,7 @@
 # Defaults from SPEC.md "Defaults for config.example.yaml". Loads into Config unchanged.
 workers: 4                    # paper: 4 workers scored 71.2 at 24h vs 71.8 for 8
 budget_s: 21600               # 6 h wall clock = 24 worker-hours at 4 workers
+spend_limit_usd: 10           # Claude spend per run in dollars, at list prices; null for no limit
 job_timeout_s: 2700           # 45 min per job
 command_timeout_s: 600        # per shell command
 max_steps: 60                 # per trajectory

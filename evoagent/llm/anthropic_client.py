@@ -9,6 +9,20 @@ from .base import LLMResponse, ToolCall
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
+# USD per million tokens: input, 5-minute cache write, cache read, output (checked 2026-12-19).
+PRICES = {
+    "claude-opus-5-5": (4.0, 5.0, 0.2, 20.0),
+    "claude-opus-5": (5.0, 6.25, 0.5, 25.0),    # this and the next: where a refused turn can be re-run
+    "claude-opus-4-8": (5.0, 6.25, 0.5, 25.0),
+}
+
+
+def cost_usd(model: str, usage) -> float:
+    """One model run at list price; a model with no listed price is charged at the dearest one."""
+    fresh, write, read, out = PRICES.get(model) or max(PRICES.values())
+    return (usage.input_tokens * fresh + (usage.cache_creation_input_tokens or 0) * write
+            + (usage.cache_read_input_tokens or 0) * read + usage.output_tokens * out) / 1e6
+
 
 class AnthropicClient:
     """Backoff on 429, 5xx and connection errors is the SDK's own exponential retry,
@@ -69,6 +83,8 @@ class AnthropicClient:
             tokens_in=sum(r.input_tokens + (r.cache_creation_input_tokens or 0) for r in runs) + cache_read,
             tokens_out=sum(r.output_tokens for r in runs),
             cache_read=cache_read,
+            cost_usd=sum(cost_usd(getattr(r, "model", None) or resp.model, r) for r in runs)
+            * (1.1 if getattr(u, "inference_geo", None) == "us" else 1),  # US-only processing costs 10% more
             reasoning="\n".join(r for r in reasoning if r),
             extra={"model": resp.model, "request_id": resp._request_id},
         )

@@ -9,6 +9,7 @@ from pathlib import Path
 from evoagent.agent.react import ReActAgent, Trajectory
 from evoagent.agent.stuck import StuckDetector
 from evoagent.agent.prompts import RUNG_MESSAGES
+from evoagent.llm.base import SpendLimitReached
 from helpers import NOTES, FakeToolBox, ScriptedLLM, call, texts, tool_results
 
 
@@ -190,3 +191,15 @@ def test_the_worker_hands_the_gate_its_parents_and_changed_paths(tmp_path):
                      commit_sha=worker.base_sha, trajectory_path="")
     cand = asyncio.run(worker(Job(3, Mode.REFINE, [parent]), 0))
     assert cand.parent_ids == ["par"] and cand.changed_paths == [] and json.loads(cand.notes) == NOTES
+
+
+def test_the_spending_limit_ends_the_attempt_and_keeps_its_work(tmp_path):
+    class SpentLLM(ScriptedLLM):
+        async def complete(self, system, messages, tools):
+            if len(messages) > 1:
+                raise SpendLimitReached
+            return await super().complete(system, messages, tools)
+    llm = SpentLLM([[call("a", "write_file", {"path": "m.py", "content": "x"})]])
+    result, _, box, rows = run_agent(tmp_path, None, llm=llm)
+    assert result.stop == "spend_limit" and not result.submitted and "spend_limit" in result.notes["observed"]
+    assert len(box.ran) == 1 and "cost_usd" in rows[0]    # returns normally, so the Worker snapshots and grades it

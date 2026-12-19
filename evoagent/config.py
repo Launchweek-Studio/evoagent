@@ -50,6 +50,7 @@ class SplitConfig(_Strict):
 class Config(_Strict):
     workers: int = Field(4, ge=1)
     budget_s: float = Field(6 * 3600, gt=0)
+    spend_limit_usd: float | None = Field(10.0, gt=0)  # Claude spend per run, workers and critic; null: no limit
     job_timeout_s: float = Field(45 * 60, gt=0)
     command_timeout_s: float = Field(600, gt=0)
     max_steps: int = Field(60, ge=1)
