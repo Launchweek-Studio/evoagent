@@ -6,6 +6,13 @@ see or influence scores their work, and each agent is one ReAct loop that decide
 step. The search keeps a population of candidate solutions, mutates and recombines the
 promising ones, and finally picks a winner on tests that never influenced the search.
 
+> **Experimental.** It works end to end, but it has not yet been shown that several workers beat
+> one. It has only had a few small runs with the real Claude, on the bundled toy task, which a
+> single worker solves on its first attempt. Running it costs money on your Anthropic account.
+
+This is an independent implementation, not affiliated with the authors of
+[AIRA2](https://arxiv.org/abs/2603.26499).
+
 ## How it works
 
 ```mermaid
@@ -84,8 +91,15 @@ Install the package:
 python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 ```
 
+Activate it, so the `evoagent` command is found (do this again in each new terminal):
+
+```bash
+source .venv/bin/activate
+```
+
 The workers and the critic call Claude (`claude-opus-5-5` by default). Credentials come from
-`ANTHROPIC_API_KEY`, or from an `ant auth login` profile.
+`ANTHROPIC_API_KEY`, or from an `ant auth login` profile (on macOS, install `ant` with
+`brew install anthropics/tap/ant`).
 
 ## Commands
 
@@ -197,3 +211,7 @@ evoagent/
 tasks/example/   the toy task: repo, behaviour tests, generated split
 docker/          the sandbox image
 ```
+
+## License
+
+[MIT](LICENSE), Copyright (c) 2026 Launchweek Studio LLC.
