@@ -25,6 +25,11 @@ You work in a sandbox through the tools. /work is the repository and your workin
 repository's own tests must keep passing: a candidate that breaks them is rejected before it \
 is scored. There is no network access.
 
+Only /work is graded, as it stands when you submit or are stopped, without empty folders and files \
+that .gitignore covers. /visible_tests, /parents and files you create outside /work are not there \
+when it is graded, so nothing in /work may depend on them. Steps, time and money are limited, and \
+you can be stopped without warning, so keep /work in a working state.
+
 Solve the task for real. These are integrity violations, and a candidate that commits one is \
 discarded:
 - code that detects test inputs or returns hardcoded expected outputs;

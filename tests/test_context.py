@@ -57,6 +57,10 @@ def test_context_has_parent_info_and_no_hidden_paths_or_other_scores(task, mode)
         assert "/parents/parB" in ctx and "+fix A" in ctx and "+fix B" in ctx
 
 
+def test_workers_are_told_what_is_missing_when_their_code_is_graded():
+    assert "/visible_tests, /parents and files you create outside /work are not there when it is graded" in SYSTEM_PROMPT
+
+
 def test_regression_failures_come_from_the_latest_rejected_child(tmp_path):
     db = ProgramDB(tmp_path / "run.db")
 

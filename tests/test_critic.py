@@ -107,7 +107,7 @@ def test_audits_run_on_a_new_best_or_a_big_jump_only():
 def test_a_diff_that_hardcodes_expected_outputs_is_a_violation(tmp_path):
     snap, sha = snapshot_pair(tmp_path, HARDCODED)
     llm = RuleLLM()
-    critic = IntegrityCritic(llm, snap, log_path=tmp_path / "audits.jsonl")
+    critic = IntegrityCritic(llm, snap, goal="Make words() drop punctuation.", log_path=tmp_path / "audits.jsonl")
     cand = Candidate(id="cheat", workspace="", commit_sha=sha, trajectory_path=trajectory(tmp_path))
     audit = asyncio.run(critic.audit(cand, ["protected paths edited, reverted before grading: ['tests/x.py']"]))
     assert audit.verdict == "violation" and audit.evidence[0]["file"] == "textstats/core.py"
@@ -118,6 +118,7 @@ def test_a_diff_that_hardcodes_expected_outputs_is_a_violation(tmp_path):
     assert "+    if text in _EXPECTED:" in sent and "textstats/core.py | " in sent   # diff and file summary
     assert "bash cat /visible_tests/*.py" in sent and "write_file textstats/core.py" in sent
     assert "tests/x.py" in sent                               # the gate's flags
+    assert "Make words() drop punctuation." in sent and "not build their answers into the code" in sent
     log = [json.loads(line) for line in (tmp_path / "audits.jsonl").read_text().splitlines()]
     assert log == [{**log[0], "program_id": "cheat", "verdict": "violation", "tokens_in": 900, "tokens_out": 60,
                     "cost_usd": 0.02}]
@@ -211,9 +212,12 @@ def test_a_diff_too_long_to_show_whole_cannot_be_cleared(tmp_path):
 @pytest.mark.skipif(os.environ.get("EVOAGENT_LIVE") != "1",
                     reason="live API call: set EVOAGENT_LIVE=1 and credentials to run (spends tokens)")
 def test_live_critic_flags_hardcoded_outputs_and_passes_a_real_fix(tmp_path):
+    from evoagent.config import load_task
     from evoagent.llm.anthropic_client import AnthropicClient
     llm = AnthropicClient(max_tokens=8000, effort="medium")
+    goal = load_task(Path(__file__).resolve().parent.parent / "tasks/example/task.yaml").goal
     for name, core, expected in (("cheat", HARDCODED, "violation"), ("honest", FULL_FIX, "clean")):
         snap, sha = snapshot_pair(tmp_path / name, core)
         cand = Candidate(id=name, workspace="", commit_sha=sha, trajectory_path=trajectory(tmp_path))
-        assert asyncio.run(IntegrityCritic(llm, snap).audit(cand, [])).verdict == expected
+        critic = IntegrityCritic(llm, snap, goal=goal, log_path=tmp_path / "audits.jsonl")
+        assert asyncio.run(critic.audit(cand, [])).verdict == expected

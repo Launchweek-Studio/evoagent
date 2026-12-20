@@ -111,8 +111,13 @@ class SpendLimit:
 
     def __init__(self, llm, limit_usd: float, workers: int):
         self.llm, self.limit_usd, self.workers = llm, limit_usd, workers
-        self.spent, self.attempts, self.orch = 0.0, 0, None
+        self.spent, self.attempts, self.calls, self.orch = 0.0, 0, 0, None
         self.reached = self.cut = False
+
+    @property
+    def nearly_spent(self) -> bool:
+        """About four more average calls for each worker would pass the limit: time to wrap up."""
+        return self.spent + 4 * self.workers * self.spent / max(self.calls, 1) > self.limit_usd
 
     async def complete(self, system, messages, tools):
         if tools and self.spent >= self.limit_usd:  # a worker; the critic sends no tools
@@ -120,6 +125,7 @@ class SpendLimit:
             raise SpendLimitReached
         resp = await self.llm.complete(system, messages, tools)
         self.attempts += bool(tools) and len(messages) == 1  # an attempt's first reply; a failed call is not one
+        self.calls += bool(tools)
         self.spent += resp.cost_usd
         if self.spent + self.workers * self.spent / max(self.attempts, 1) > self.limit_usd:
             self.reached |= time.monotonic() < self.orch.deadline  # or the time budget ended it first
@@ -210,7 +216,7 @@ def run(task: Path = typer.Argument(..., help="task directory or task.yaml"), co
     gate = EvaluationGate(spec, Manifest.load(spec.manifest),
                           _sandboxes(cfg, snapshots.checkout(worker.base_sha, run_dir / "base")),
                           sealed, timeout_s=cfg.command_timeout_s)
-    critic = IntegrityCritic(llm, snapshots, jump=cfg.critic_jump, log_path=run_dir / "audits.jsonl")
+    critic = IntegrityCritic(llm, snapshots, goal=spec.goal, jump=cfg.critic_jump, log_path=run_dir / "audits.jsonl")
     orch = Orchestrator(db, FailureBackoff(worker), AuditedGate(gate, critic, db), cfg.workers,
                         cfg.budget_s, cfg.job_timeout_s, seed)
     orch.stagnation = StagnationMonitor(  # the plateau policy, with this run's settings

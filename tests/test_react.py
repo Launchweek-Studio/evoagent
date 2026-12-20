@@ -5,7 +5,9 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
+from evoagent.agent import react
 from evoagent.agent.react import ReActAgent, Trajectory
 from evoagent.agent.stuck import StuckDetector
 from evoagent.agent.prompts import RUNG_MESSAGES
@@ -13,8 +15,8 @@ from evoagent.llm.base import SpendLimitReached
 from helpers import NOTES, FakeToolBox, ScriptedLLM, call, texts, tool_results
 
 
-def run_agent(tmp_path, turns, *, outputs=None, max_steps=10, seconds=60.0, llm=None):
-    llm, box = llm or ScriptedLLM(turns), FakeToolBox(outputs)
+def run_agent(tmp_path, turns, *, outputs=None, max_steps=10, seconds=60.0, llm=None, box=None):
+    llm, box = llm or ScriptedLLM(turns), box or FakeToolBox(outputs)
     traj = Trajectory(tmp_path / "t.jsonl")
     agent = ReActAgent(llm, box, detector=StuckDetector(), max_steps=max_steps,
                        deadline=time.monotonic() + seconds, trajectory=traj)
@@ -203,3 +205,82 @@ def test_the_spending_limit_ends_the_attempt_and_keeps_its_work(tmp_path):
     result, _, box, rows = run_agent(tmp_path, None, llm=llm)
     assert result.stop == "spend_limit" and not result.submitted and "spend_limit" in result.notes["observed"]
     assert len(box.ran) == 1 and "cost_usd" in rows[0]    # returns normally, so the Worker snapshots and grades it
+
+
+class LowLLM(ScriptedLLM):
+    """Money runs low after `after` replies."""
+    after = 1
+    nearly_spent = property(lambda self: len(self.requests) >= self.after)
+
+
+def test_a_worker_is_warned_once_when_money_runs_low(tmp_path):
+    turns = [[call("a", "write_file", {"path": "m.py", "content": "x"})], "thinking aloud",
+             [call("b", "write_file", {"path": "m.py", "content": "y"})], [call("s", "submit", {"notes": NOTES})]]
+    low = LowLLM(turns)
+    low.after = 2
+    result, llm, box, rows = run_agent(tmp_path, None, llm=low)
+    told = [[t for t in texts(m) if "almost out of money" in t] for m in llm.requests[-1] if m["role"] == "user"]
+    assert [len(t) for t in told] == [0, 0, 1, 0] and result.submitted     # after the text-only turn, and only then
+    assert [r["kind"] for r in rows].count("limit_warning") == 1
+    for before, after in zip(llm.requests, llm.requests[1:]):
+        assert after[:len(before)] == before          # it joins a turn that was not sent yet
+
+
+def test_a_worker_is_warned_in_the_last_fifth_of_its_time(tmp_path, monkeypatch):
+    skipped = [0.0]                                    # a clock that jumps ahead instead of sleeping
+    monkeypatch.setattr(react, "time", SimpleNamespace(time=time.time, monotonic=lambda: time.monotonic() + skipped[0]))
+
+    class ClockBox(FakeToolBox):
+        async def run(self, name, args, time_left=None):
+            skipped[0] += args["seconds"]
+            return await super().run(name, args)
+    turns = [[call("a", "bash", {"seconds": 78})], [call("b", "bash", {"seconds": 4})], [call("s", "submit", {"notes": NOTES})]]
+    result, llm, box, rows = run_agent(tmp_path, turns, seconds=100, box=ClockBox())    # 22%, then 18% left
+    assert texts(llm.requests[1][-1]) == [] and "almost out of time" in texts(llm.requests[2][-1])[0]
+    assert result.submitted
+
+
+def test_after_the_warning_a_stuck_worker_is_only_told_to_submit(tmp_path):
+    err = "Traceback...\nKeyError: 'k'\n[exit code: 1 | wall time: 0.10s]"
+    turns = [[call(f"e{i}", "bash", {"command": "x"})] for i in range(6)] + [[call("s", "submit", {"notes": NOTES})]]
+    *_, rows = run_agent(tmp_path, None, llm=LowLLM(turns), outputs={"bash": err})
+    assert [r["rung"] for r in rows if r["kind"] == "rung"] == ["SUBMIT", "SUBMIT"]
+
+
+def test_a_slow_command_cannot_use_up_the_time_the_warning_is_about(tmp_path):
+    class TimedBox(FakeToolBox):
+        given = []
+
+        async def run(self, name, args, time_left=None):
+            self.given.append(time_left)
+            return await super().run(name, args)
+    turns = [[call("a", "bash", {"command": "x"})], [call("b", "bash", {"command": "x"})], [call("s", "submit", {"notes": NOTES})]]
+    run_agent(tmp_path, None, llm=LowLLM(turns), seconds=100, box=TimedBox())
+    before, after = TimedBox.given                     # the warning comes between the two
+    assert 85 < before <= 90 and 95 < after <= 100
+
+
+class StateBox(FakeToolBox):
+    """The workspace state is whatever was written last; "?" stands for one that cannot be read."""
+    async def workspace_state(self):
+        state = [args["content"] for name, args in self.ran if name == "write_file"][-1]
+        return (None, []) if state == "?" else (state, ["m.py"])
+
+
+def rungs_for(tmp_path, states):
+    """Each state is written, then tested. Returns every rung with the number of the write it came after."""
+    turns = [[c] for i, s in enumerate(states) for c in (call(f"w{i}", "write_file", {"path": "m.py", "content": s}),
+                                                         call(f"t{i}", "run_visible_tests"))]
+    *_, rows = run_agent(tmp_path, turns + [[call("s", "submit", {"notes": NOTES})]], max_steps=40, box=StateBox())
+    return [(r["rung"], (r["step"] + 1) // 2) for r in rows if r["kind"] == "rung"]
+
+
+def test_undoing_ideas_that_did_not_work_is_not_being_stuck(tmp_path):
+    assert rungs_for(tmp_path, ["base", "i1", "base", "i2", "base", "i3", "base", "i4", "base"]) == []
+    # An idea spread over two files, undone one file at a time.
+    assert rungs_for(tmp_path / "two", ["base", "a", "ab", "a", "base", "c", "cd", "c", "base"]) == []
+    assert rungs_for(tmp_path / "unreadable", ["base"] + ["?"] * 8) == []
+
+
+def test_repeating_the_same_edit_and_undo_is_still_being_stuck(tmp_path):
+    assert rungs_for(tmp_path, ["base", "i1"] * 5) == [("DIAGNOSE", 5), ("REWRITE", 7), ("SUBMIT", 9)]

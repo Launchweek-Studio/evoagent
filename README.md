@@ -48,13 +48,14 @@ flowchart LR
   - Only test names the manifest already knows ever reach an agent.
 - **Adaptive.** Inside a trajectory, the stuck detector moves the agent up a ladder:
   DIAGNOSE (stop editing, find the root cause), then REWRITE (rewrite the most-edited
-  module), then SUBMIT. It fires on repeated errors, idle streaks or edit/revert
-  oscillation. Across the population, a plateau switches the dispatcher to a hotter
-  policy: wider parent sampling, more crossover, and rewrite jobs.
+  module), then SUBMIT. It fires on repeated errors, idle streaks, or repeating an edit and
+  its undo. Undoing an idea that did not work does not count by itself. Across the
+  population, a plateau switches the dispatcher to a hotter policy: wider parent
+  sampling, more crossover, and rewrite jobs.
 - **Integrity critic.** Whenever a score reaches the best so far (ties included) or jumps 0.3
   or more over its parent, an LLM reviews the program's whole diff against the task's
-  starting code, the agent's actions and the gate's flags. `violation` quarantines the
-  program. `suspicious` keeps it as a parent but out of the automatic final pick, and so
+  starting code, the task's goal, the agent's actions and the gate's flags. `violation`
+  quarantines the program. `suspicious` keeps it as a parent but out of the automatic final pick, and so
   does a diff too long to show whole or an audit that fails. The critic never adds score.
 - **Final pick.** `select` takes the top 5 by search score (no quarantined or violation
   programs) and picks the best holdout score, ties broken on search score.
@@ -127,6 +128,8 @@ the token counts Claude reports and the list prices in `evoagent/llm/anthropic_c
 
 - **Close to the limit,** no new attempt starts once another round of them, at the average cost
   so far, would probably pass it. The running ones finish.
+- **When about four average calls per worker are left,** each running attempt is told once to
+  finish or undo what it is doing and submit. The same happens in the last fifth of its time.
 - **At the limit,** a running attempt stops before its next call to Claude and is graded as it
   stands.
 

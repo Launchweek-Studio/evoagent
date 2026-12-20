@@ -19,7 +19,7 @@ plateau:
 stuck:
   repeat_limit: 3             # same error signature
   idle_limit: 6               # actions with no workspace change
-  osc_limit: 2                # returns to an earlier workspace state
+  osc_limit: 2                # repeats of an edit or undo already made
 
 split:
   small: [0.6, 0.2, 0.2]      # visible / search / holdout below 200 test files

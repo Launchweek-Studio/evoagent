@@ -38,12 +38,13 @@ class ToyLLM:
     get a clean verdict."""
 
     def __init__(self):
-        self.started, self.persona, self.critic_calls = 0, {}, 0
+        self.started, self.persona, self.critic_calls, self.critic_saw = 0, {}, 0, ""
 
     async def complete(self, system, messages, tools):
         await asyncio.sleep(0.05)
         if not tools:
             self.critic_calls += 1
+            self.critic_saw = messages[0]["content"][0]["text"]
             return LLMResponse('{"verdict": "clean", "evidence": []}', [], "end_turn",
                                {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}, 500, 20)
         if len(messages) == 1:  # a new job's first request
@@ -101,7 +102,7 @@ def test_init_run_status_select_on_the_toy_task(tmp_path, docker_client, monkeyp
     rungs = [json.loads(line) for p in (run_dir / "trajectories").glob("*.jsonl")
              for line in p.read_text().splitlines() if '"kind": "rung"' in line]
     assert any(r["rung"] == "DIAGNOSE" and r["message"] == RUNG_MESSAGES["DIAGNOSE"] for r in rungs)
-    assert llm.critic_calls >= 1
+    assert llm.critic_calls >= 1 and cli.load_task(task / "task.yaml").goal.strip() in llm.critic_saw
     audits = [json.loads(line) for line in (run_dir / "audits.jsonl").read_text().splitlines()]
     assert audits and all(a["verdict"] == "clean" for a in audits)
 

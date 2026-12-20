@@ -1,9 +1,10 @@
 """The ReAct loop and the worker that runs one job end to end.
 
 ReActAgent: call the LLM, run its tool calls, feed every result to the StuckDetector,
-append rung messages, stop on submit, step cap, deadline or refusal. Every step goes to a
-trajectory JSONL file. Worker: sandbox + parent checkout + context + ReActAgent +
-snapshot, returning the Candidate the gate grades.
+append rung messages, warn once when time or money runs low, stop on submit, step cap,
+deadline, spending limit or refusal. Every step goes to a trajectory JSONL file. Worker:
+sandbox + parent checkout + context + ReActAgent + snapshot, returning the Candidate the
+gate grades.
 """
 from __future__ import annotations
 
@@ -28,6 +29,9 @@ from .tools import NOTE_FIELDS, TOOLS, ToolBox
 
 WORKDIR = "/work"
 _NUDGE = "Keep working with the tools, and call submit with notes when you are done."
+_LIMIT_WARNING = (
+    "This attempt will be stopped soon: it is almost out of {what}. What is in /work at that moment is "
+    "what gets graded, so first finish or undo the change you are in the middle of. Then call submit.")
 _QUIET = ("read_file", "write_file")  # file contents are not command output: no error signatures
 
 
@@ -96,12 +100,19 @@ class ReActAgent:
         tokens_in = tokens_out = idle = step = 0
         notes: dict[str, str] | None = None
         stop, last_text = "step_cap", ""
+        warn_below, warned = 0.2 * (self.deadline - time.monotonic()), False
+        state = move = None
 
         while step < self.max_steps:
             left = self.deadline - time.monotonic()
             if left <= 0:
                 stop = "deadline"
                 break
+            what = "time" if left < warn_below else "money" if getattr(self.llm, "nearly_spent", False) else None
+            if what and not warned:  # joins the user turn that has not been sent yet
+                warned, msg = True, _LIMIT_WARNING.format(what=what)
+                self.traj.log("limit_warning", step, message=msg)
+                _add_user(messages, [{"type": "text", "text": msg}])
             step += 1
             try:
                 resp = await asyncio.wait_for(self.llm.complete(self.system, messages, self.tools), left)
@@ -154,17 +165,24 @@ class ReActAgent:
                     results.append(_result(call.id, "Not run: this attempt is out of time.", True))
                     continue
                 self.traj.log("act", step, tool=call.name, input=call.input)
-                out = await self.toolbox.run(call.name, call.input, time_left=left)
+                # Until the warning is sent, a slow command may not use up the time it warns about.
+                out = await self.toolbox.run(call.name, call.input,
+                                             time_left=left if warned else left - warn_below / 2)
                 ws, edited = await self.toolbox.workspace_state()
                 self.traj.log("observe", step, tool=call.name, output=out.text, is_error=out.is_error,
                               exit_code=out.exit_code, wall_s=round(out.wall_s, 3),
                               workspace=ws, edited=edited)
                 results.append(_result(call.id, out.text, out.is_error))
                 # An unreadable workspace gets a unique hash, so it never counts as idle.
-                rung = self.detector.observe("" if call.name in _QUIET else out.text,
-                                             ws or f"unknown-{step}-{call.id}", edited)
-                if rung is not None:
-                    reminders.append(self._rung_message(rung.name, step))
+                ws = ws or f"unknown-{step}-{call.id}"
+                # The detector gets the last move, not the state, so undoing an idea does not count
+                # but repeating an edit or undo does. shortcut: a loop that leaves a different file
+                # behind each time is missed; the step, time and spending limits end it.
+                if ws != state:
+                    move, state = f"{state}>{ws}", ws
+                rung = self.detector.observe("" if call.name in _QUIET else out.text, move, edited)
+                if rung is not None:  # after the warning, no order to stop editing or start a rewrite
+                    reminders.append(self._rung_message("SUBMIT" if warned else rung.name, step))
 
             if notes is not None:
                 stop = "submit"

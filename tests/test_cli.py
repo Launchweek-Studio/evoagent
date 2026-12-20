@@ -177,6 +177,19 @@ def test_a_runaway_attempt_is_cut_at_the_limit_and_still_audited(tmp_path):
     assert "stopped early" in llm.notice()
 
 
+@pytest.mark.parametrize("workers", [1, 3])
+def test_workers_are_told_the_money_is_low_about_four_calls_before_it_runs_out(workers):
+    llm = SpendLimit(PricedLLM(), 2.0, workers)                 # $0.05 a call
+    llm.orch = SimpleNamespace(deadline=time.monotonic() + 60)
+    calls, warned_at = 0, None
+    with pytest.raises(SpendLimitReached):
+        while True:
+            warned_at = calls if warned_at is None and llm.nearly_spent else warned_at
+            asyncio.run(llm.complete("", [{}] * (1 if calls < workers else 3), ["tool"]))
+            calls += 1
+    assert 4 * workers - 1 <= calls - warned_at <= 4 * workers
+
+
 def test_a_failed_first_call_does_not_make_attempts_look_cheaper():
     class Down:
         async def complete(self, *args):
