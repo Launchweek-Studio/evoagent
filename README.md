@@ -1,7 +1,7 @@
 # evoagent
 
 An agent search runtime for coding tasks, built from the AIRA2 paper's three ideas (see
-`SPEC.md`): many LLM agents work in parallel without waiting on each other, a grader they cannot
+[`SPEC.md`](SPEC.md)): many LLM agents work in parallel without waiting on each other, a grader they cannot
 see or influence scores their work, and each agent is one ReAct loop that decides its own next
 step. The search keeps a population of candidate solutions, mutates and recombines the
 promising ones, and finally picks a winner on tests that never influenced the search.
